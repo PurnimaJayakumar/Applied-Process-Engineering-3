@@ -1,7 +1,4 @@
-clc
-clear all 
-close all
-% Film coefficients (Dittus-Boelter) for each stream
+% Film coefficients (Bird, Stewart, Lightfoot Eq. 14.3-16) for each stream
 %% PARAMETERS =================
 R = 8.314462;   % J/mol/K
 % Columns: name, Tin(C), Tout(C), P(bar), D(m), phase('v'/'l'), mdot(kg/s; NaN = from kmol/day),
@@ -35,7 +32,7 @@ HX = {
 %% MAIN =================
 F = fluidProps();
 n = size(S,1);
-[rho, mdot, u, Re, Pr, h] = deal(zeros(n,1));
+[rho, mdot, u, Re, Pr, h, cpStream] = deal(zeros(n,1));
 for i = 1:n
     Tm = (S{i,2} + S{i,3})/2 + 273.15;   % mean temperature, K
     f = S{i,9}(:);
@@ -54,14 +51,33 @@ for i = 1:n
     end
     Re(i) = 4*mdot(i)/(pi*S{i,5}*mu);
     Pr(i) = cp*mu/k;
+    cpStream(i) = cp;
     h(i) = S{i,8};
     if isnan(h(i))   % no fixed value given -> use correlation
-        h(i) = htc(Re(i), Pr(i), k, S{i,5}, S{i,3} > S{i,2});
+        h(i) = htc(Re(i), Pr(i), k, S{i,5});
     end
 end
 results = table(S(:,1), rho, mdot, u, Re, Pr, h, 'VariableNames', ...
     {'Stream','rho_kg_m3','mdot_kg_s','u_m_s','Re','Pr','h_W_m2K'});
 disp(results)
+%% HEAT EXCHANGER AREAS =================
+% Duty Q = average of hot-side and cold-side sensible duties (mdot*cp*dT)
+% U from the two film coefficients only (wall and fouling neglected)
+% Area = Q/(U*LMTD), using the LMTD from the HX table
+m = size(HX,1);
+[Qh, Qc, Q, U, Area] = deal(zeros(m,1));
+for j = 1:m
+    ih = find(strcmp(S(:,1), HX{j,2}));   % hot stream row
+    ic = find(strcmp(S(:,1), HX{j,3}));   % cold stream row
+    Qh(j) = mdot(ih)*cpStream(ih)*(S{ih,2} - S{ih,3});   % W
+    Qc(j) = mdot(ic)*cpStream(ic)*(S{ic,3} - S{ic,2});   % W
+    Q(j) = (Qh(j) + Qc(j))/2;
+    U(j) = 1/(1/h(ih) + 1/h(ic));                        % W/m2K
+    Area(j) = Q(j)/(U(j)*HX{j,4});                       % m2
+end
+hxResults = table(HX(:,1), Qh/1e3, Qc/1e3, Q/1e3, U, [HX{:,4}]', Area, 'VariableNames', ...
+    {'Exchanger','Qhot_kW','Qcold_kW','Qavg_kW','U_W_m2K','LMTD_K','Area_m2'});
+disp(hxResults)
 %% FUNCTIONS =================
 function F = fluidProps()
 % Order of all property vectors: H2 CO H2O CH4 N2 O2 NH3
@@ -123,12 +139,14 @@ k = -0.5752 + 6.397e-3*T - 8.151e-6*T^2;
 % Smith-Van Ness Table C.3
 cp = 8.314462*(8.712 + 1.25e-3*T - 0.18e-6*T^2)/0.018015;
 end
-function h = htc(Re, Pr, k, D, heating)
-% Dittus-Boelter in a round pipe of diameter D (laminar: Nu = 3.66)
-if Re < 2300
+function h = htc(Re, Pr, k, D)
+% BSL Eq. 14.3-16 (Sieder-Tate, turbulent): Nu = 0.026 Re^0.8 Pr^(1/3) (mu_b/mu_wall)^0.14
+% Wall temperature is unknown, so the viscosity ratio is taken as 1
+% Below Re = 2100 (BSL onset of turbulence): fully developed laminar Nu = 3.66
+if Re < 2100
     Nu = 3.66;
 else
-    Nu = 0.023*Re^0.8*Pr^(0.3 + 0.1*heating);   % n = 0.4 heating, 0.3 cooling
+    Nu = 0.026*Re^0.8*Pr^(1/3);
 end
 h = Nu*k/D;
 end
